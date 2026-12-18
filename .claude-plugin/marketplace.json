@@ -1,0 +1,23 @@
+{
+  "name": "openagent-skills",
+  "owner": {
+    "name": "OpenAgent",
+    "url": "https://openagent.in"
+  },
+  "metadata": {
+    "description": "Agent skills for OpenAgent workspaces, used with OpenAgent's MCP server."
+  },
+  "plugins": [
+    {
+      "name": "openagent",
+      "description": "Read-only inspection of an OpenAgent workspace: conversations, transcripts, visitors, the AI's MCP tool-call audit log, agents, workflows and KB documents.",
+      "version": "0.2.0",
+      "source": "./",
+      "strict": false,
+      "license": "MIT",
+      "homepage": "https://openagent.in/guides/mcp-with-claude-code",
+      "repository": "https://github.com/JoinOpenAgent/openagent-skills",
+      "skills": ["./skills/openagent-workspace-inspect"]
+    }
+  ]
+}

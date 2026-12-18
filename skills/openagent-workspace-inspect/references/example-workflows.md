@@ -1,69 +1,82 @@
 # Example workflows
 
-Copy-pasteable prompts you can hand to an agent that has the
-`openagent-workspace-inspect` skill loaded. Each example walks through
-what the agent should do and which tools it should call.
+Prompts you can give an agent that has `openagent-workspace-inspect` loaded, and what the agent
+should do with each. Times passed to `sinceIso` are always UTC with a trailing `Z`.
 
 ## 1. Daily refund-mention scan
 
-**Prompt to the agent:**
-> Find every conversation from the last 24 hours where the visitor mentioned a refund. For each one, show me the id, the visitor's name, the site, and a one-line summary of what they wanted. Flag any where the AI escalated to a human.
+> Find every conversation from the last 24 hours that mentions a refund. For each, show the id,
+> visitor, site and a one-line summary of what they wanted. Flag any that went to a human.
 
-**What the agent should do:**
-1. Compute `sinceIso` as 24 hours before now.
-2. `search_conversations({ query: "refund", sinceIso, limit: 50 })`.
-3. For each result, note the state — `HUMAN_ASSIGNED` means the AI escalated.
-4. Summarise in a table: id, visitor, site, preview, state.
-5. If more than 50 results, tell the user and offer to narrow (by site or by state).
+1. `sinceIso` = now minus 24 hours, in UTC.
+2. `search_conversations({ query: "refund", sinceIso, limit: 50 })`. The match can be in any
+   message, including the AI's, so a hit is a candidate, not proof the visitor asked for one.
+3. For the summary, use `preview`; open a transcript with `get_conversation` only where the preview
+   does not explain the hit.
+4. `HUMAN_ASSIGNED` means a person owns it now: an escalation or a staff takeover. Say which only if
+   the transcript shows it.
+5. Table: id, visitor, site, state, one-line summary. At 50 rows, say the list is capped and offer to
+   split by site or state.
 
-## 2. Explain what the AI did on a specific conversation
+## 2. Walk through one conversation
 
-**Prompt to the agent:**
-> Conversation `<uuid>` — walk me through what happened. Include every message and any MCP tool calls the AI made.
+> Conversation `<uuid>`: walk me through what happened, including any tool calls the AI made.
 
-**What the agent should do:**
-1. `get_conversation({ id: "<uuid>" })` — full transcript.
-2. `list_mcp_invocations({ conversationId: "<uuid>" })` — the AI's tool calls on that conversation.
-3. Present as a chronological narrative: visitor said X → AI called tool Y with args Z → tool returned R → AI replied with A. Weave the two lists together by timestamp.
+1. `get_conversation({ id })`.
+2. `list_mcp_invocations({ conversationId: id, limit: 200 })`.
+3. Merge both by timestamp into one timeline: visitor said X, AI called tool Y (status, redacted
+   args), AI replied Z.
+4. Say plainly that built-in tools such as `search_kb` and `escalate_to_human` are not in the audit
+   log, so the timeline shows third-party MCP calls only.
 
-## 3. Debug a bad AI answer
+## 3. Debug a wrong answer
 
-**Prompt to the agent:**
-> The AI told a visitor our return window is 14 days, but it's 30 days. Conversation is `<uuid>`. Figure out why and tell me which knowledge base doc to fix.
+> The AI told a visitor our return window is 14 days, but it's 30. Conversation `<uuid>`. Why, and
+> which KB doc should I fix?
 
-**What the agent should do:**
-1. `get_conversation({ id })` — read the AI's message and look for `[doc:N]` citation tags.
-2. If citations are present, tell the user which citation ids the AI used and ask which UUID maps to which citation (or check `list_agents` to see the agent's KB whitelist).
-3. When the user provides a doc UUID, `get_kb_document({ id })` — quote the relevant paragraph. If the doc really says "14 days", the fix is content-level: update the doc. If the doc says "30 days", the AI misread — flag as a hallucination and suggest tightening the system prompt.
+1. `get_conversation({ id })`. Find the AI message and note any `[doc:N]` tags. They show the answer
+   was grounded in a KB search, but `N` is a position in that turn's results, not a document id.
+2. `list_agents()`. Check the handling agent's `systemPromptExcerpt` for a hard-coded "14 days"
+   and whether `search_kb` is in its `tools`.
+3. Ask the user for the UUIDs of the KB documents that cover returns (from the Knowledge page in the
+   dashboard). There is no tool to list or search documents.
+4. `get_kb_document({ id })` for each. Quote the relevant passage. Check `sourceTextTruncated`.
+5. Conclude:
+   - a document says 14 days: fix that document;
+   - the system prompt says 14 days: fix the agent prompt;
+   - neither does: the AI got it wrong. Report it as an unsupported answer with the quote.
 
 ## 4. Workspace health check
 
-**Prompt to the agent:**
-> Give me a quick sanity check of the workspace: how many agents, how many workflows enabled, any MCP invocations that errored in the last hour.
+> Quick sanity check: how many agents, how many workflows are on, and did any MCP calls fail in
+> the last hour?
 
-**What the agent should do:**
-1. `list_agents({})` — count.
-2. `list_workflows({ enabledOnly: true })` — count.
-3. `list_mcp_invocations({ status: "ERROR", limit: 200 })` — filter client-side by `at` within the last hour.
-4. Present as a bullet list; escalate if error count is unusually high.
+1. `list_agents()`: total, active, which is the default.
+2. `list_workflows({ enabledOnly: true })`: count and names.
+3. `list_mcp_invocations({ status: "ERROR", limit: 200 })` and the same with `"TIMEOUT"`. Keep rows
+   whose `at` is within the last hour. If the oldest row returned is still inside the hour, say the
+   count may be higher.
+4. Short bullet list. Group failures by `tool` and quote one `error` per tool.
 
-## 5. Who's this visitor
+## 5. Who is this visitor
 
-**Prompt to the agent:**
-> Visitor `<uuid>` — who are they, how many conversations have they had, what's their journey look like recently?
+> Who's the visitor in conversation `<uuid>`, and what have they been looking at?
 
-**What the agent should do:**
-1. `get_visitor({ id })` — CRM view + last 25 journey events.
-2. Note the visitor's ID → do NOT dump raw email/phone into the reply if it looks like the user is on a shared screen; ask before revealing.
-3. `search_conversations({ /* no siteId filter */, sinceIso: <30d-ago>, limit: 50 })` — then client-side filter to those whose transcripts reference this visitor (or ask user for the specific conversation-visitor link if the tool doesn't expose visitor→conversation directly).
-4. Summarise: N conversations, most recent state, key journey highlights.
+1. `get_conversation({ id })` gives `visitor.id`.
+2. `get_visitor({ id: visitor.id })`.
+3. Summarise: name, site, first and last seen, linked CRM contact (yes or no), the pages in
+   `recentJourney`. Show email or phone only if the user asks.
+4. If asked for the visitor's other conversations, say no tool looks them up by visitor. The
+   closest is `search_conversations` for the visitor's name or email as `query`, which only finds
+   conversations where that text was written in a message.
 
-## 6. Which MCP tools has the AI been calling most?
+## 6. Which MCP tools does the AI use most?
 
-**Prompt to the agent:**
-> Over the last 7 days, which MCP tools has the AI called most often, and what percentage succeeded?
+> Over the last 7 days, which MCP tools has the AI called most, and how often did they succeed?
 
-**What the agent should do:**
-1. `list_mcp_invocations({ limit: 200 })` — get the recent batch.
-2. Group by `tool`, tally counts + success rate.
-3. Present as a table. If exactly 200 came back, warn the user that there may be more and offer to narrow by time.
+1. `list_mcp_invocations({ limit: 200 })`.
+2. Keep rows with `at` in the last 7 days. If all 200 rows are inside the window, the data is
+   truncated: say so and report it as "the most recent 200 calls" instead of "7 days".
+3. Group by `tool`: total, and counts per status (`SUCCESS`, `ERROR`, `TIMEOUT`, `UNAPPROVED`,
+   `REJECTED`). Success rate = `SUCCESS` / total.
+4. Present as a table, highest volume first.
